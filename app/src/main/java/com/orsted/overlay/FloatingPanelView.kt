@@ -3,6 +3,7 @@ package com.orsted.overlay
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -11,11 +12,9 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.SeekBar
-import android.widget.Switch
 import android.widget.TextView
 import kotlin.math.abs
 
@@ -34,16 +33,21 @@ class FloatingPanelView(
         fun onModesChanged()
         fun onThemeChanged(theme: OverlayTheme)
         fun onRequestCalibrate()
+        fun onFlipTurn()
         fun onStopService()
     }
 
     private var isMinimized = true
     private var isAuthorized = false
+    private var currentTab = 0
 
     private val headerBar: LinearLayout
+    private val logoMark: TextView
+    private val titleView: TextView
     private val headerElo: TextView
     private val statusDot: View
     private val toggleBtn: TextView
+
     private val contentBox: LinearLayout
     private val tabsRow: LinearLayout
     private val tabFeat: TextView
@@ -54,18 +58,37 @@ class FloatingPanelView(
     private val paneTheme: LinearLayout
     private val paneAcc: LinearLayout
 
+    private val eloCard: LinearLayout
+    private val modesCard: LinearLayout
+    private val themeCard: LinearLayout
+    private val accCard: LinearLayout
+    private val outputCard: LinearLayout
+    private val sectionLabels = mutableListOf<TextView>()
+
     private val eloDisplay: TextView
     private val eloTier: TextView
     private val eloSlider: SeekBar
     private val blunderWarn: TextView
-    private val bulletSw: Switch
-    private val turboSw: Switch
-    private val delaySw: Switch
-    private val smoothSw: Switch
-    private val liteSw: Switch
+
+    private data class ModePill(
+        val container: LinearLayout,
+        val label: TextView,
+        val track: LinearLayout,
+        val thumb: View,
+        val getter: () -> Boolean,
+        val setter: (Boolean) -> Unit
+    )
+    private val modePills = mutableListOf<ModePill>()
+    private val calBtn: TextView
+    private val flipBtn: TextView
 
     private val keyInput: EditText
+    private val pasteBtn: TextView
+    private val goBtn: TextView
+    private val clearBtn: TextView
+    private val supportLink: TextView
     private val expiryInfo: TextView
+    private val exitBtn: TextView
 
     private val infoText: TextView
     private val statusText: TextView
@@ -81,6 +104,12 @@ class FloatingPanelView(
     private var dragged = false
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun alphaColor(color: Int, alpha: Int): Int =
+        Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+    private fun contrastText(bg: Int): Int {
+        val yiq = (Color.red(bg) * 299 + Color.green(bg) * 587 + Color.blue(bg) * 114) / 1000
+        return if (yiq >= 128) Color.BLACK else Color.WHITE
+    }
     private fun roundBg(fill: Int, stroke: Int, radiusDp: Int): GradientDrawable =
         GradientDrawable().apply {
             setColor(fill)
@@ -88,23 +117,94 @@ class FloatingPanelView(
             cornerRadius = dp(radiusDp).toFloat()
         }
 
+    private fun makeCard(): LinearLayout = LinearLayout(context).apply {
+        orientation = VERTICAL
+        setPadding(dp(10), dp(10), dp(10), dp(10))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(8)
+        }
+    }
+
+    private fun makeSectionLabel(textStr: String): TextView = TextView(context).apply {
+        text = textStr.uppercase()
+        textSize = 9f
+        letterSpacing = 0.08f
+        setTypeface(null, Typeface.BOLD)
+        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(6)
+        }
+        sectionLabels.add(this)
+    }
+
+    private fun makeStyledBtn(textStr: String, onClick: () -> Unit): TextView = TextView(context).apply {
+        text = textStr
+        textSize = 12f
+        setTypeface(null, Typeface.BOLD)
+        gravity = Gravity.CENTER
+        setPadding(dp(10), dp(9), dp(10), dp(9))
+        setOnClickListener { onClick() }
+    }
+
+    private fun makeModePill(labelStr: String, getter: () -> Boolean, setter: (Boolean) -> Unit): ModePill {
+        val box = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(9), dp(8), dp(9), dp(8))
+        }
+        val lbl = TextView(context).apply {
+            text = labelStr
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val track = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            layoutParams = LayoutParams(dp(32), dp(18))
+        }
+        val thumb = View(context).apply {
+            layoutParams = LayoutParams(dp(14), dp(14))
+        }
+        track.addView(thumb)
+        box.addView(lbl)
+        box.addView(track)
+        val pill = ModePill(box, lbl, track, thumb, getter, setter)
+        box.setOnClickListener {
+            setter(!getter())
+            styleModePill(pill, prefs.getTheme())
+            callbacks.onModesChanged()
+        }
+        modePills.add(pill)
+        return pill
+    }
+
+    private fun styleModePill(p: ModePill, t: OverlayTheme) {
+        val on = p.getter()
+        p.container.background = roundBg(t.surface2, if (on) alphaColor(t.primary, 90) else t.border, 9)
+        p.label.setTextColor(if (on) t.text else t.muted)
+        p.track.background = roundBg(if (on) t.primary else Color.argb(82, 128, 128, 128), Color.TRANSPARENT, 99)
+        p.track.gravity = if (on) (Gravity.CENTER_VERTICAL or Gravity.END) else (Gravity.CENTER_VERTICAL or Gravity.START)
+        p.thumb.background = roundBg(Color.WHITE, Color.TRANSPARENT, 99)
+    }
+
     init {
         orientation = VERTICAL
-        setPadding(dp(10), dp(7), dp(10), dp(7))
+        setPadding(dp(11), dp(7), dp(10), dp(7))
 
-        // Header
+        // Header (exact 1.0.38.js pill layout)
         headerBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val logo = TextView(context).apply {
+        logoMark = TextView(context).apply {
             text = "O"
             textSize = 10f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            layoutParams = LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(6) }
+            layoutParams = LayoutParams(dp(19), dp(19)).apply { marginEnd = dp(6) }
         }
-        val title = TextView(context).apply {
+        titleView = TextView(context).apply {
             text = "orsted"
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
@@ -117,7 +217,10 @@ class FloatingPanelView(
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
         }
         statusDot = View(context).apply {
-            layoutParams = LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) }
+            layoutParams = LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) }
+        }
+        val spacer = View(context).apply {
+            layoutParams = LayoutParams(0, 1, 1f)
         }
         toggleBtn = TextView(context).apply {
             text = "+"
@@ -127,10 +230,11 @@ class FloatingPanelView(
             layoutParams = LayoutParams(dp(28), dp(28))
             setOnClickListener { toggleExpand() }
         }
-        headerBar.addView(logo)
-        headerBar.addView(title)
+        headerBar.addView(logoMark)
+        headerBar.addView(titleView)
         headerBar.addView(headerElo)
         headerBar.addView(statusDot)
+        headerBar.addView(spacer)
         headerBar.addView(toggleBtn)
         addView(headerBar)
 
@@ -159,11 +263,11 @@ class FloatingPanelView(
             }
         }
 
-        // Expandable content
+        // Expandable content (282dp like 1.0.38.js)
         contentBox = LinearLayout(context).apply {
             orientation = VERTICAL
             visibility = View.GONE
-            layoutParams = LayoutParams(dp(276), LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+            layoutParams = LayoutParams(dp(280), LayoutParams.WRAP_CONTENT).apply { topMargin = dp(9) }
         }
 
         // Tabs
@@ -171,7 +275,7 @@ class FloatingPanelView(
             orientation = HORIZONTAL
             visibility = View.GONE
             setPadding(dp(3), dp(3), dp(3), dp(3))
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(9) }
         }
         fun makeTab(label: String) = TextView(context).apply {
             text = label
@@ -189,23 +293,31 @@ class FloatingPanelView(
 
         // Pane 1: Engine
         paneFeat = LinearLayout(context).apply { orientation = VERTICAL; visibility = View.GONE }
-        val eloRow = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        eloDisplay = TextView(context).apply {
-            textSize = 22f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+
+        eloCard = makeCard()
+        val eloHead = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val eloLeft = LinearLayout(context).apply {
+            orientation = VERTICAL
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
+        eloLeft.addView(makeSectionLabel("Target Strength"))
+        eloDisplay = TextView(context).apply {
+            textSize = 23f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+        eloLeft.addView(eloDisplay)
         eloTier = TextView(context).apply {
             textSize = 9f
             setTypeface(null, Typeface.BOLD)
-            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setPadding(dp(6), dp(3), dp(6), dp(3))
         }
-        eloRow.addView(eloDisplay); eloRow.addView(eloTier)
-        paneFeat.addView(eloRow)
+        eloHead.addView(eloLeft); eloHead.addView(eloTier)
+        eloCard.addView(eloHead)
 
         eloSlider = SeekBar(context).apply {
             max = 20 // 800..2800 step 100
             progress = (prefs.targetElo - 800) / 100
+            setPadding(dp(4), dp(6), dp(4), dp(4))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     val elo = 800 + p * 100
@@ -218,124 +330,146 @@ class FloatingPanelView(
                 }
             })
         }
-        paneFeat.addView(eloSlider)
+        eloCard.addView(eloSlider)
 
         blunderWarn = TextView(context).apply {
             text = "Humanized Elo Active"
             textSize = 10f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(6), dp(4), dp(6), dp(4))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             visibility = View.GONE
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5) }
         }
-        paneFeat.addView(blunderWarn)
+        eloCard.addView(blunderWarn)
+        paneFeat.addView(eloCard)
 
-        fun makeSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit): Switch =
-            Switch(context).apply {
-                text = label
-                textSize = 11f
-                isChecked = checked
-                setPadding(dp(4), dp(4), dp(4), dp(4))
-                setOnCheckedChangeListener { _, isChecked ->
-                    onChange(isChecked)
-                    callbacks.onModesChanged()
-                }
-            }
+        modesCard = makeCard()
+        modesCard.addView(makeSectionLabel("Modes"))
+        val pBullet = makeModePill("Bullet", { prefs.useBulletMode }, { prefs.useBulletMode = it })
+        val pTurbo = makeModePill("Turbo", { prefs.useTurbo }, { prefs.useTurbo = it })
+        val pDelay = makeModePill("Delay", { prefs.useHumanDelay }, { prefs.useHumanDelay = it })
+        val pSmooth = makeModePill("Smooth", { prefs.useSmoothMode }, { prefs.useSmoothMode = it })
+        val pLite = makeModePill("Lite Mode (No Audio)", { prefs.useLiteMode }, { prefs.useLiteMode = it })
 
-        bulletSw = makeSwitch("Bullet (Fast 60ms)", prefs.useBulletMode) { prefs.useBulletMode = it }
-        turboSw = makeSwitch("Turbo (100ms Ponder)", prefs.useTurbo) { prefs.useTurbo = it }
-        delaySw = makeSwitch("Human Delay", prefs.useHumanDelay) { prefs.useHumanDelay = it }
-        smoothSw = makeSwitch("Smooth Mode", prefs.useSmoothMode) { prefs.useSmoothMode = it }
-        liteSw = makeSwitch("Lite (No Audio)", prefs.useLiteMode) { prefs.useLiteMode = it }
-
-        paneFeat.addView(bulletSw)
-        paneFeat.addView(turboSw)
-        paneFeat.addView(delaySw)
-        paneFeat.addView(smoothSw)
-        paneFeat.addView(liteSw)
-
-        val calBtn = Button(context).apply {
-            text = "Calibrate Icy Sea Board"
-            textSize = 11f
-            setOnClickListener {
-                toggleExpand()
-                callbacks.onRequestCalibrate()
-            }
+        fun twoColRow(a: View, b: View) = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+            addView(a, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+            addView(b, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
-        paneFeat.addView(calBtn)
+        modesCard.addView(twoColRow(pBullet.container, pTurbo.container))
+        modesCard.addView(twoColRow(pDelay.container, pSmooth.container))
+        modesCard.addView(pLite.container, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+
+        val actionRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+        calBtn = makeStyledBtn("Calibrate Board") {
+            toggleExpand()
+            callbacks.onRequestCalibrate()
+        }.apply {
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.4f).apply { marginEnd = dp(6) }
+        }
+        flipBtn = makeStyledBtn("Flip Turn") {
+            callbacks.onFlipTurn()
+        }.apply {
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        actionRow.addView(calBtn); actionRow.addView(flipBtn)
+        modesCard.addView(actionRow)
+        paneFeat.addView(modesCard)
         contentBox.addView(paneFeat)
 
         // Pane 2: Theme
         paneTheme = LinearLayout(context).apply { orientation = VERTICAL; visibility = View.GONE }
+        themeCard = makeCard()
+        themeCard.addView(makeSectionLabel("Appearance"))
         for ((_, t) in AppConstants.THEMES) {
-            val b = Button(context).apply {
-                text = t.label
-                textSize = 11f
-                setTextColor(t.text)
-                background = roundBg(t.surface, t.primary, 8)
-                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(34)).apply { bottomMargin = dp(5) }
+            val row = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundBg(t.surface, t.border, 9)
+                setPadding(dp(11), dp(9), dp(11), dp(9))
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
                 setOnClickListener {
                     prefs.themeKey = t.key
                     applyTheme()
                     callbacks.onThemeChanged(t)
                 }
             }
-            paneTheme.addView(b)
+            val lbl = TextView(context).apply {
+                text = t.label
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(t.text)
+                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val sw = View(context).apply {
+                background = roundBg(t.primary, Color.TRANSPARENT, 99)
+                layoutParams = LayoutParams(dp(14), dp(14))
+            }
+            row.addView(lbl); row.addView(sw)
+            themeCard.addView(row)
         }
+        paneTheme.addView(themeCard)
         contentBox.addView(paneTheme)
 
         // Pane 3: Account
         paneAcc = LinearLayout(context).apply { orientation = VERTICAL }
+        accCard = makeCard()
+        accCard.addView(makeSectionLabel("License Access"))
+
+        val inputRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(7) }
+        }
         keyInput = EditText(context).apply {
             hint = "ORSTED-XXXX"
             setText(prefs.licenseKey)
             textSize = 12f
             setSingleLine(true)
+            setPadding(dp(9), dp(8), dp(9), dp(8))
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
             setOnFocusChangeListener { _, hasFocus -> setOverlayFocusable(hasFocus) }
             setOnClickListener { setOverlayFocusable(true); requestFocus() }
         }
-        paneAcc.addView(keyInput)
-
-        val accBtns = LinearLayout(context).apply { orientation = HORIZONTAL }
-        val pasteBtn = Button(context).apply {
-            text = "Paste"
-            textSize = 11f
-            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val txt = cm.primaryClip?.getItemAt(0)?.text?.toString()?.take(50) ?: ""
-                keyInput.setText(txt)
-                setOverlayFocusable(false)
-                callbacks.onSubmitKey(txt.trim())
-            }
+        pasteBtn = makeStyledBtn("Paste") {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val txt = cm.primaryClip?.getItemAt(0)?.text?.toString()?.take(50) ?: ""
+            keyInput.setText(txt)
+            setOverlayFocusable(false)
+            callbacks.onSubmitKey(txt.trim())
+        }.apply {
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(5) }
         }
-        val goBtn = Button(context).apply {
-            text = "Go"
-            textSize = 11f
-            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                setOverlayFocusable(false)
-                callbacks.onSubmitKey(keyInput.text.toString().trim())
-            }
+        goBtn = makeStyledBtn("Go") {
+            setOverlayFocusable(false)
+            callbacks.onSubmitKey(keyInput.text.toString().trim())
         }
-        accBtns.addView(pasteBtn); accBtns.addView(goBtn)
-        paneAcc.addView(accBtns)
+        inputRow.addView(keyInput); inputRow.addView(pasteBtn); inputRow.addView(goBtn)
+        accCard.addView(inputRow)
 
-        val clearBtn = Button(context).apply {
-            text = "Clear Saved Key"
-            textSize = 11f
-            setOnClickListener {
-                keyInput.setText("")
-                callbacks.onClearKey()
-            }
+        clearBtn = makeStyledBtn("Clear Saved Key") {
+            keyInput.setText("")
+            callbacks.onClearKey()
+        }.apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
         }
-        paneAcc.addView(clearBtn)
+        accCard.addView(clearBtn)
 
-        val supportLink = TextView(context).apply {
+        exitBtn = makeStyledBtn("Stop Overlay") {
+            callbacks.onStopService()
+        }.apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+        }
+        accCard.addView(exitBtn)
+
+        supportLink = TextView(context).apply {
             text = "Telegram Support"
             textSize = 11f
+            setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, dp(4))
+            setPadding(0, dp(4), 0, dp(2))
             setOnClickListener {
                 val i = Intent(Intent.ACTION_VIEW, Uri.parse(AppConstants.SUPPORT_URL)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -343,39 +477,37 @@ class FloatingPanelView(
                 runCatching { context.startActivity(i) }
             }
         }
-        paneAcc.addView(supportLink)
+        accCard.addView(supportLink)
 
         expiryInfo = TextView(context).apply {
             textSize = 11f
+            setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, 0)
             visibility = View.GONE
         }
-        paneAcc.addView(expiryInfo)
-
-        val exitBtn = Button(context).apply {
-            text = "Stop Overlay"
-            textSize = 11f
-            setOnClickListener { callbacks.onStopService() }
-        }
-        paneAcc.addView(exitBtn)
+        accCard.addView(expiryInfo)
+        paneAcc.addView(accCard)
         contentBox.addView(paneAcc)
 
-        // Output card
-        val outputCard = LinearLayout(context).apply {
-            orientation = VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+        // Output card (exact 1.0.38.js move rows + eval pills)
+        outputCard = makeCard().apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
-        infoText = TextView(context).apply { textSize = 10f }
-        statusText = TextView(context).apply { text = "Enter key to start…"; textSize = 12f }
+        infoText = TextView(context).apply { textSize = 10f; setTypeface(null, Typeface.BOLD) }
+        statusText = TextView(context).apply {
+            text = "Enter key to start…"
+            textSize = 12f
+            setPadding(0, dp(5), 0, 0)
+        }
 
         fun makeMoveRow(): Triple<LinearLayout, TextView, TextView> {
             val row = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 visibility = View.GONE
-                setPadding(dp(6), dp(5), dp(6), dp(5))
-                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) }
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5) }
             }
             val san = TextView(context).apply {
                 textSize = 14f
@@ -385,7 +517,7 @@ class FloatingPanelView(
             val ev = TextView(context).apply {
                 textSize = 11f
                 setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-                setPadding(dp(6), dp(2), dp(6), dp(2))
+                setPadding(dp(7), dp(2), dp(7), dp(2))
             }
             row.addView(san); row.addView(ev)
             return Triple(row, san, ev)
@@ -427,6 +559,7 @@ class FloatingPanelView(
     }
 
     private fun selectTab(idx: Int) {
+        currentTab = idx
         val t = prefs.getTheme()
         val tabs = listOf(tabFeat, tabTheme, tabAcc)
         val panes = listOf(paneFeat, paneTheme, paneAcc)
@@ -434,7 +567,7 @@ class FloatingPanelView(
             val active = (i == idx)
             panes[i].visibility = if (active) View.VISIBLE else View.GONE
             tabs[i].background = if (active) roundBg(t.primary, t.primary, 7) else null
-            tabs[i].setTextColor(if (active) Color.BLACK else t.muted)
+            tabs[i].setTextColor(if (active) contrastText(t.primary) else t.muted)
         }
     }
 
@@ -478,6 +611,7 @@ class FloatingPanelView(
     }
 
     fun showMoves(moves: List<FinalMove>, userIsWhite: Boolean, info: String) {
+        val t = prefs.getTheme()
         infoText.text = info
         statusText.visibility = View.GONE
         fun bind(row: LinearLayout, sanView: TextView, evView: TextView, m: FinalMove, primary: Boolean) {
@@ -490,6 +624,13 @@ class FloatingPanelView(
                 dispEval > 0.0 -> "+%.2f".format(dispEval)
                 else -> "%.2f".format(dispEval)
             }
+            evView.setTextColor(
+                when {
+                    dispEval > 0.0 -> t.primary
+                    dispEval < 0.0 -> t.muted
+                    else -> t.text
+                }
+            )
         }
         if (moves.isNotEmpty()) bind(moveRow0, san0, eval0, moves[0], true) else moveRow0.visibility = View.GONE
         if (moves.size > 1) bind(moveRow1, san1, eval1, moves[1], false) else moveRow1.visibility = View.GONE
@@ -497,26 +638,64 @@ class FloatingPanelView(
 
     fun applyTheme() {
         val t = prefs.getTheme()
-        background = roundBg(t.bg, t.border, 14)
+        val primarySoft = alphaColor(t.primary, 36)
+        val primaryRing = alphaColor(t.primary, 88)
+        val btnText = contrastText(t.primary)
+
+        background = roundBg(t.bg, t.border, 16)
+        logoMark.setTextColor(t.primary)
+        logoMark.background = roundBg(primarySoft, primaryRing, 6)
+        titleView.setTextColor(t.text)
         headerElo.setTextColor(t.primary)
-        headerElo.background = roundBg(t.surface2, t.border, 99)
+        headerElo.background = roundBg(primarySoft, primaryRing, 99)
         toggleBtn.setTextColor(t.text)
-        toggleBtn.background = roundBg(t.surface2, t.border, 8)
+        toggleBtn.background = roundBg(t.surface2, t.border, 9)
+
         tabsRow.background = roundBg(t.surface, t.border, 10)
+        listOf(eloCard, modesCard, themeCard, accCard, outputCard).forEach {
+            it.background = roundBg(t.surface, t.border, 12)
+        }
+        sectionLabels.forEach { it.setTextColor(t.muted) }
+
         eloDisplay.setTextColor(t.text)
         eloTier.setTextColor(t.primary)
-        eloTier.background = roundBg(t.surface2, t.border, 6)
+        eloTier.background = roundBg(primarySoft, Color.TRANSPARENT, 6)
+        eloSlider.thumbTintList = ColorStateList.valueOf(t.primary)
+        eloSlider.progressTintList = ColorStateList.valueOf(t.primary)
+        eloSlider.progressBackgroundTintList = ColorStateList.valueOf(t.surface2)
         blunderWarn.setTextColor(t.primary)
-        blunderWarn.background = roundBg(t.surface2, t.border, 6)
-        infoText.setTextColor(t.muted)
-        statusText.setTextColor(t.muted)
-        san0.setTextColor(t.primary)
-        san1.setTextColor(t.text)
-        eval0.setTextColor(t.text)
-        eval1.setTextColor(t.muted)
+        blunderWarn.background = roundBg(primarySoft, primaryRing, 7)
+
+        modePills.forEach { styleModePill(it, t) }
+
+        calBtn.setTextColor(btnText)
+        calBtn.background = roundBg(t.primary, t.primary, 8)
+        flipBtn.setTextColor(t.text)
+        flipBtn.background = roundBg(t.surface2, t.border, 8)
+
         keyInput.setTextColor(t.text)
         keyInput.setHintTextColor(t.muted)
-        listOf(bulletSw, turboSw, delaySw, smoothSw, liteSw).forEach { it.setTextColor(t.text) }
-        if (isAuthorized) selectTab(0)
+        keyInput.background = roundBg(t.surface2, t.border, 8)
+        pasteBtn.setTextColor(t.text)
+        pasteBtn.background = roundBg(t.surface2, t.border, 8)
+        goBtn.setTextColor(btnText)
+        goBtn.background = roundBg(t.primary, t.primary, 8)
+        clearBtn.setTextColor(Color.parseColor("#F87171"))
+        clearBtn.background = roundBg(Color.TRANSPARENT, Color.argb(165, 239, 68, 68), 8)
+        exitBtn.setTextColor(t.muted)
+        exitBtn.background = roundBg(t.surface2, t.border, 8)
+        supportLink.setTextColor(t.primary)
+        expiryInfo.setTextColor(t.primary)
+
+        infoText.setTextColor(t.muted)
+        statusText.setTextColor(t.muted)
+        moveRow0.background = roundBg(primarySoft, primaryRing, 8)
+        moveRow1.background = roundBg(t.surface2, Color.TRANSPARENT, 8)
+        san0.setTextColor(t.primary)
+        san1.setTextColor(t.text)
+        eval0.background = roundBg(t.bg, t.border, 6)
+        eval1.background = roundBg(t.bg, t.border, 6)
+
+        if (isAuthorized) selectTab(currentTab)
     }
 }
