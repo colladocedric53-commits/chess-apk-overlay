@@ -65,9 +65,7 @@ class CalibrationOverlayView(
             setPadding(dp(14), dp(12), dp(14), dp(14))
         }
         val title = TextView(context).apply {
-            text = "Drag box to align edges, drag green dot to resize.
-• First time / new theme: use STARTING board + Learn White/Black.
-• Mid-game shift (Bot vs Live): tap Move Box Only."
+            text = "Drag box to align edges, drag green dot to resize.\n• First time / new theme: use STARTING board + Learn White/Black.\n• Mid-game shift (Bot vs Live): tap Move Box Only."
             setTextColor(Color.parseColor("#EEFAF3"))
             textSize = 11f
         }
