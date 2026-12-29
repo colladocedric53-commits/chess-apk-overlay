@@ -291,8 +291,8 @@ class FloatingPanelView(
             setText(prefs.licenseKey)
             textSize = 12f
             setSingleLine(true)
-            setOnFocusChangeListener { _, hasFocus -> setFocusable(hasFocus) }
-            setOnClickListener { setFocusable(true); requestFocus() }
+            setOnFocusChangeListener { _, hasFocus -> setOverlayFocusable(hasFocus) }
+            setOnClickListener { setOverlayFocusable(true); requestFocus() }
         }
         paneAcc.addView(keyInput)
 
@@ -305,7 +305,7 @@ class FloatingPanelView(
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 val txt = cm.primaryClip?.getItemAt(0)?.text?.toString()?.take(50) ?: ""
                 keyInput.setText(txt)
-                setFocusable(false)
+                setOverlayFocusable(false)
                 callbacks.onSubmitKey(txt.trim())
             }
         }
@@ -314,7 +314,7 @@ class FloatingPanelView(
             textSize = 11f
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
-                setFocusable(false)
+                setOverlayFocusable(false)
                 callbacks.onSubmitKey(keyInput.text.toString().trim())
             }
         }
@@ -410,7 +410,7 @@ class FloatingPanelView(
         applyTheme()
     }
 
-    private fun setFocusable(canFocus: Boolean) {
+    private fun setOverlayFocusable(canFocus: Boolean) {
         params.flags = if (canFocus) {
             params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         } else {
@@ -423,7 +423,7 @@ class FloatingPanelView(
         isMinimized = !isMinimized
         contentBox.visibility = if (isMinimized) View.GONE else View.VISIBLE
         toggleBtn.text = if (isMinimized) "+" else "−"
-        if (isMinimized) setFocusable(false)
+        if (isMinimized) setOverlayFocusable(false)
     }
 
     private fun selectTab(idx: Int) {
