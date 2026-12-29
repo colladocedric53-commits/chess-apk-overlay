@@ -25,7 +25,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
 class OverlayService : Service(), FloatingPanelView.Callbacks {
@@ -61,16 +63,7 @@ class OverlayService : Service(), FloatingPanelView.Callbacks {
     private var inFlight = false
     private var wasMyTurn = false
     private var delayJob: Job? = null
-    private var tickRunning = false
-
-    private val tickRunnable = object : Runnable {
-        override fun run() {
-            if (!tickRunning) return
-            tick()
-            val pollMs = if (prefs.useBulletMode) 60L else 250L
-            mainHandler.postDelayed(this, pollMs)
-        }
-    }
+    private var pollJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -106,21 +99,41 @@ class OverlayService : Service(), FloatingPanelView.Callbacks {
         attachArrowOverlay(prefs.getBoardRect() ?: Rect(0, dm.heightPixels / 4, dm.widthPixels, dm.heightPixels / 4 + dm.widthPixels))
         attachFloatingPanel()
 
-        // Auth bootstrap
         val savedKey = prefs.licenseKey
         if (savedKey.isEmpty()) {
             panelView?.setAuthState(false)
         } else if (prefs.validUntil > System.currentTimeMillis()) {
             hasValidKey = true
             panelView?.setAuthState(true, prefs.expiryDate)
-            panelView?.updateStatus("Key Cached.", if (boardReader.hasTemplates()) "Ready" else "Tap Calibrate on Icy Sea board")
+            panelView?.updateStatus("Key Cached.", if (boardReader.hasTemplates()) "Ready" else "Calibrate on starting board")
         } else {
             onSubmitKey(savedKey)
         }
 
-        tickRunning = true
-        mainHandler.postDelayed(tickRunnable, 250L)
+        startBackgroundPollLoop()
         return START_STICKY
+    }
+
+    private fun startBackgroundPollLoop() {
+        pollJob?.cancel()
+        pollJob = serviceScope.launch(Dispatchers.Default) {
+            while (isActive) {
+                val pollMs = if (prefs.useBulletMode) 60L else 180L
+                try {
+                    if (hasValidKey && calView == null) {
+                        val rect = prefs.getBoardRect()
+                        if (rect != null && boardReader.hasTemplates()) {
+                            val snap = boardReader.readBoard(rect, prefs.useBulletMode)
+                            if (snap != null) {
+                                withContext(Dispatchers.Main) { handleSnapshot(snap) }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                delay(pollMs)
+            }
+        }
     }
 
     private fun startForegroundCompat() {
@@ -186,12 +199,7 @@ class OverlayService : Service(), FloatingPanelView.Callbacks {
         panelView = pv
     }
 
-    private fun tick() {
-        if (!hasValidKey || calView != null) return
-        val rect = prefs.getBoardRect()
-        if (rect == null || !boardReader.hasTemplates()) return
-
-        val snap = boardReader.readBoard(rect) ?: return
+    private fun handleSnapshot(snap: BoardReader.BoardSnapshot) {
         if (snap.isNewGame) {
             fenCache.clear()
             ponder.cancelAll(clearCache = true)
@@ -282,6 +290,8 @@ class OverlayService : Service(), FloatingPanelView.Callbacks {
                 EloEngine.getSearchDepth(targetElo)
             )
             inFlight = false
+            // Guard against stale search completing after board already changed
+            if (lastFenKey != cacheKey) return@launch
             if (variants == null) {
                 lastFenKey = ""
                 return@launch
@@ -308,16 +318,19 @@ class OverlayService : Service(), FloatingPanelView.Callbacks {
 
     private fun renderResult(moves: List<FinalMove>, fen: String, turn: Char, userIsWhite: Boolean) {
         val delayMs = if (prefs.useBulletMode || !prefs.useHumanDelay) 0L else Random.nextLong(600L, 1800L)
+        val expectedKey = "${fen}_${prefs.targetElo}"
         val apply = {
-            val userLbl = if (userIsWhite) "White" else "Black"
-            val turnLbl = if (turn == 'w') "White" else "Black"
-            panelView?.showMoves(moves, userIsWhite, "You: $userLbl • Turn: $turnLbl")
-            if (moves.isNotEmpty()) {
-                arrowView?.showMove(moves[0].move, !userIsWhite)
-                ponder.prepareHint(fen, moves[0])
-                if (fen != soundPlayedForFen) {
-                    soundFx.play(ChessRules.getMoveType(fen, moves[0].move))
-                    soundPlayedForFen = fen
+            if (lastFenKey == expectedKey) {
+                val userLbl = if (userIsWhite) "White" else "Black"
+                val turnLbl = if (turn == 'w') "White" else "Black"
+                panelView?.showMoves(moves, userIsWhite, "You: $userLbl • Turn: $turnLbl")
+                if (moves.isNotEmpty()) {
+                    arrowView?.showMove(moves[0].move, !userIsWhite)
+                    ponder.prepareHint(fen, moves[0])
+                    if (fen != soundPlayedForFen) {
+                        soundFx.play(ChessRules.getMoveType(fen, moves[0].move))
+                        soundPlayedForFen = fen
+                    }
                 }
             }
         }
@@ -340,7 +353,6 @@ class OverlayService : Service(), FloatingPanelView.Callbacks {
         }
     }
 
-    // Callbacks from FloatingPanelView
     override fun onSubmitKey(key: String) {
         if (key.isEmpty() || key.length > 50) {
             panelView?.updateStatus("Invalid key length.", "")
@@ -356,7 +368,7 @@ class OverlayService : Service(), FloatingPanelView.Callbacks {
                 prefs.validUntil = System.currentTimeMillis() + 24L * 60 * 60 * 1000
                 if (res.expiresAt != null) prefs.expiryDate = res.expiresAt
                 panelView?.setAuthState(true, res.expiresAt)
-                panelView?.updateStatus(res.statusMsg, if (boardReader.hasTemplates()) "Ready" else "Tap Calibrate on Icy Sea board")
+                panelView?.updateStatus(res.statusMsg, if (boardReader.hasTemplates()) "Ready" else "Calibrate on starting board")
             } else {
                 hasValidKey = false
                 prefs.validUntil = 0L
@@ -394,6 +406,14 @@ class OverlayService : Service(), FloatingPanelView.Callbacks {
         arrowView?.setThemeColor(theme.arrow, prefs.useSmoothMode)
     }
 
+    override fun onFlipTurn() {
+        boardReader.flipTurnManual()
+        lastFenKey = ""; noMovesFenKey = ""
+        currentMoves = emptyList()
+        arrowView?.showMove(null, false)
+        panelView?.updateStatus("Turn flipped", "Re-reading board…")
+    }
+
     override fun onRequestCalibrate() {
         if (calView != null) return
         val dm = DisplayMetrics()
@@ -403,18 +423,26 @@ class OverlayService : Service(), FloatingPanelView.Callbacks {
         val cv = CalibrationOverlayView(
             this,
             initRect,
-            onConfirm = { rect, bottomIsWhite ->
+            boardReader.hasTemplates(),
+            onConfirmLearn = { rect, bottomIsWhite ->
                 removeCalibrationView()
                 prefs.saveBoardRect(rect)
                 updateArrowBounds(rect)
-                // Delay 150ms so calibration box disappears from screen capture before grabbing templates
-                mainHandler.postDelayed({
-                    val ok = boardReader.calibrateFromStartingBoard(rect, bottomIsWhite)
-                    panelView?.updateStatus(
-                        if (ok) "Icy Sea + Classic Calibrated!" else "Calibration failed (retry)",
-                        if (ok) "Ready to play" else "Ensure starting board is visible"
-                    )
-                }, 150L)
+                serviceScope.launch {
+                    delay(180L)
+                    val (ok, msg) = withContext(Dispatchers.Default) {
+                        boardReader.calibrateFromStartingBoard(rect, bottomIsWhite)
+                    }
+                    lastFenKey = ""; noMovesFenKey = ""; currentMoves = emptyList()
+                    panelView?.updateStatus(msg, if (ok) "Ready to play" else "Retry on move 1 / Analysis board")
+                }
+            },
+            onConfirmBoxOnly = { rect ->
+                removeCalibrationView()
+                prefs.saveBoardRect(rect)
+                updateArrowBounds(rect)
+                lastFenKey = ""; noMovesFenKey = ""; currentMoves = emptyList()
+                panelView?.updateStatus("Board position updated!", "Using saved piece templates")
             },
             onCancel = { removeCalibrationView() }
         )
@@ -439,7 +467,7 @@ class OverlayService : Service(), FloatingPanelView.Callbacks {
     }
 
     override fun onDestroy() {
-        tickRunning = false
+        pollJob?.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
         removeCalibrationView()
