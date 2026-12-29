@@ -21,13 +21,14 @@ jobs:
       - name: Download official Stockfish arm64-v8a binary
         run: |
           mkdir -p app/src/main/jniLibs/arm64-v8a stockfish_tmp
-          URL="https://github.com/official-stockfish/Stockfish/releases/latest/download/stockfish-android-armv8.tar"
+          URL="https://github.com/official-stockfish/Stockfish/releases/download/sf_18/stockfish-android-armv8.tar"
           echo "Downloading Stockfish from: $URL"
           curl -fL -o stockfish_tmp/sf.tar "$URL"
           tar -xf stockfish_tmp/sf.tar -C stockfish_tmp
-          SF_BIN=$(find stockfish_tmp -type f -name "stockfish-android-armv8*" ! -name "*.tar" | head -n 1)
+          SF_BIN=$(find stockfish_tmp -type f -name "stockfish*" ! -name "*.tar*" ! -name "*.md" ! -name "*.txt" | head -n 1)
           echo "Found binary: $SF_BIN"
           test -n "$SF_BIN"
+          file "$SF_BIN"
           cp "$SF_BIN" app/src/main/jniLibs/arm64-v8a/libstockfish.so
           chmod +x app/src/main/jniLibs/arm64-v8a/libstockfish.so
           rm -rf stockfish_tmp
