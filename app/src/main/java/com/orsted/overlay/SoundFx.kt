@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.ln
@@ -16,6 +18,8 @@ import kotlin.math.sin
 class SoundFx(private val prefs: Prefs) {
     private val sampleRate = 22050
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val playing = AtomicBoolean(false)
+    private val lastPlayAt = AtomicLong(0L)
 
     private val clips: Map<String, ShortArray> by lazy {
         mapOf(
@@ -23,14 +27,13 @@ class SoundFx(private val prefs: Prefs) {
             "capture" to synth("square", 250.0, 0.15, 0.12),
             "castle" to synth("sine", 500.0, 0.15, 0.08),
             "check" to synth("sawtooth", 800.0, 0.12, 0.15),
-            "checkmate" to synth("sawtooth", 600.0, 0.20, 0.50)
+            "checkmate" to synth("sawtooth", 600.0, 0.20, 0.42)
         )
     }
 
     private fun synth(wave: String, freq: Double, startGain: Double, durSec: Double): ShortArray {
         val n = (sampleRate * durSec).toInt().coerceAtLeast(1)
         val out = ShortArray(n)
-        // Exponential ramp from startGain down to 0.001 (matches WebAudio exponentialRampToValueAtTime)
         val k = ln(0.001 / startGain) / durSec
         for (i in 0 until n) {
             val t = i.toDouble() / sampleRate
@@ -50,7 +53,15 @@ class SoundFx(private val prefs: Prefs) {
 
     fun play(type: String) {
         if (prefs.useSmoothMode || prefs.useLiteMode) return
-        val pcm = clips[type] ?: clips["move"] ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastPlayAt.get() < 90L) return
+        if (!playing.compareAndSet(false, true)) return
+        lastPlayAt.set(now)
+
+        val pcm = clips[type] ?: clips["move"] ?: run {
+            playing.set(false)
+            return
+        }
         scope.launch {
             var track: AudioTrack? = null
             try {
@@ -74,12 +85,13 @@ class SoundFx(private val prefs: Prefs) {
                     .build()
                 track.write(pcm, 0, pcm.size)
                 track.play()
-                val sleepMs = ((pcm.size * 1000L) / sampleRate) + 40L
+                val sleepMs = ((pcm.size * 1000L) / sampleRate) + 25L
                 Thread.sleep(sleepMs)
             } catch (_: Exception) {
             } finally {
                 try { track?.stop() } catch (_: Exception) {}
                 try { track?.release() } catch (_: Exception) {}
+                playing.set(false)
             }
         }
     }

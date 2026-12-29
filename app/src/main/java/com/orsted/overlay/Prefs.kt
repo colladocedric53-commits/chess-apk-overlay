@@ -33,6 +33,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("lite", false)
         set(v) = sp.edit().putBoolean("lite", v).apply()
 
+    var perfPreset: PerfPreset
+        get() = PerfPreset.fromKey(sp.getString("perf_preset", PerfPreset.AUTO.key))
+        set(v) = sp.edit().putString("perf_preset", v.key).apply()
+
     var themeKey: String
         get() = sp.getString("theme_key", "emerald") ?: "emerald"
         set(v) = sp.edit().putString("theme_key", v).apply()
@@ -74,6 +78,15 @@ class Prefs(context: Context) {
             .putInt("board_t", r.top)
             .putInt("board_r", r.right)
             .putInt("board_b", r.bottom)
+            .apply()
+    }
+
+    fun clearBoardRect() {
+        sp.edit()
+            .remove("board_l")
+            .remove("board_t")
+            .remove("board_r")
+            .remove("board_b")
             .apply()
     }
 

@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.view.View
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -24,6 +25,14 @@ class ArrowOverlayView(context: Context) : View(context) {
         color = Color.argb(125, 0, 0, 0)
     }
     private val arrowPath = Path()
+    private val fromRectF = RectF()
+    private val toRectF = RectF()
+    private val coordsBuf = IntArray(4)
+
+    init {
+        setWillNotDraw(false)
+        visibility = VISIBLE
+    }
 
     fun setThemeColor(color: Int, smooth: Boolean) {
         arrowColor = color
@@ -38,14 +47,14 @@ class ArrowOverlayView(context: Context) : View(context) {
      * Updates the displayed move and returns its screen-grid coordinates (sx, sy, ex, ey) or null if cleared.
      */
     fun showMove(uci: String?, flipped: Boolean): IntArray? {
-        if (uciMove == uci && isFlipped == flipped) return computeScreenCoords(uci, flipped)
+        if (uciMove == uci && isFlipped == flipped) return computeScreenCoords(uci, flipped, false)
         uciMove = uci
         isFlipped = flipped
         invalidate()
-        return computeScreenCoords(uci, flipped)
+        return computeScreenCoords(uci, flipped, false)
     }
 
-    private fun computeScreenCoords(uci: String?, flipped: Boolean): IntArray? {
+    private fun computeScreenCoords(uci: String?, flipped: Boolean, reuseBuf: Boolean): IntArray? {
         if (uci == null || uci.length < 4) return null
         val f1 = uci[0] - 'a'; val r1 = (uci[1] - '1')
         val f2 = uci[2] - 'a'; val r2 = (uci[3] - '1')
@@ -54,12 +63,16 @@ class ArrowOverlayView(context: Context) : View(context) {
         val sy = if (flipped) r1 else (7 - r1)
         val ex = if (flipped) (7 - f2) else f2
         val ey = if (flipped) r2 else (7 - r2)
+        if (reuseBuf) {
+            coordsBuf[0] = sx; coordsBuf[1] = sy; coordsBuf[2] = ex; coordsBuf[3] = ey
+            return coordsBuf
+        }
         return intArrayOf(sx, sy, ex, ey)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val coords = computeScreenCoords(uciMove, isFlipped) ?: return
+        val coords = computeScreenCoords(uciMove, isFlipped, true) ?: return
         if (width <= 0 || height <= 0) return
 
         val sx = coords[0]; val sy = coords[1]
@@ -70,21 +83,14 @@ class ArrowOverlayView(context: Context) : View(context) {
         val rad = sqW * 0.12f
         val inset = sqW * 0.05f
 
-        // Border-only highlights keep square interiors clean for MediaProjection piece reading
         fromStrokePaint.strokeWidth = sqW * 0.06f
-        canvas.drawRoundRect(
-            sx * sqW + inset, sy * sqH + inset,
-            (sx + 1) * sqW - inset, (sy + 1) * sqH - inset,
-            rad, rad, fromStrokePaint
-        )
+        fromRectF.set(sx * sqW + inset, sy * sqH + inset, (sx + 1) * sqW - inset, (sy + 1) * sqH - inset)
+        canvas.drawRoundRect(fromRectF, rad, rad, fromStrokePaint)
 
         if (!smoothMode) {
             toStrokePaint.strokeWidth = sqW * 0.08f
-            canvas.drawRoundRect(
-                ex * sqW + inset, ey * sqH + inset,
-                (ex + 1) * sqW - inset, (ey + 1) * sqH - inset,
-                rad, rad, toStrokePaint
-            )
+            toRectF.set(ex * sqW + inset, ey * sqH + inset, (ex + 1) * sqW - inset, (ey + 1) * sqH - inset)
+            canvas.drawRoundRect(toRectF, rad, rad, toStrokePaint)
         }
 
         val x1 = (sx + 0.5f) * sqW

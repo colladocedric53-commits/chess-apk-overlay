@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer emerald tactical ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#2ECC71"
+        android:strokeWidth="5"
+        android:pathData="M54,22 A32,32 0 1,0 54,86 A32,32 0 1,0 54,22 Z" />
+    <!-- Diagonal precision arrow inside ring -->
+    <path
+        android:fillColor="#2ECC71"
+        android:pathData="M39,69 L60,48 L53,41 L71,37 L67,55 L60,48 L39,69 Z" />
+    <path
+        android:fillColor="#2ECC71"
+        android:pathData="M37,65 L58,44 L64,50 L43,71 Z" />
+</vector>

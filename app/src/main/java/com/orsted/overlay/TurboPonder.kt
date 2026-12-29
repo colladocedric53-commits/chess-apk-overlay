@@ -3,13 +3,16 @@ package com.orsted.overlay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class TurboPonder(
     private val engine: StockfishEngine,
-    private val prefs: Prefs
+    private val prefs: Prefs,
+    private val tuning: HardwareTuning
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val runId = AtomicInteger(0)
@@ -19,9 +22,11 @@ class TurboPonder(
     @Volatile private var lastPredictedFen = ""
 
     data class PonderHint(val oppFen: String, val nextMyFen: String)
+    data class RawPonderEntry(val variants: List<MoveVariant>, val turn: Char, var deepened: Boolean = false)
+
     @Volatile private var lastHint: PonderHint? = null
 
-    val cache = ConcurrentHashMap<String, MoveResult>()
+    val cache = ConcurrentHashMap<String, RawPonderEntry>()
 
     fun cancelAll(clearCache: Boolean = false) {
         runId.incrementAndGet()
@@ -32,6 +37,11 @@ class TurboPonder(
             lastPredictedFen = ""
             lastHint = null
         }
+    }
+
+    fun shutdown() {
+        cancelAll(clearCache = true)
+        scope.cancel()
     }
 
     fun prepareHint(myFen: String, move: FinalMove) {
@@ -56,8 +66,14 @@ class TurboPonder(
             try {
                 val targetElo = prefs.targetElo
                 val bullet = prefs.useBulletMode
+                val maxQueue = if (bullet) tuning.ponderMaxBullet else tuning.ponderMaxStd
+                val sliceMs = if (bullet) tuning.ponderSliceBulletMs else tuning.ponderSliceStdMs
+                val deepenMs = if (bullet) tuning.ponderDeepenBulletMs else tuning.ponderDeepenStdMs
+                val yieldMs = tuning.ponderYieldMs
                 val mpv = EloEngine.getDesiredMultiPV(targetElo, bullet)
-                val dep = EloEngine.getSearchDepth(targetElo)
+                val baseDep = EloEngine.getSearchDepth(targetElo, bullet)
+                val pass1Dep = if (baseDep > 0) maxOf(2, baseDep - 1) else (if (bullet) 9 else 10)
+                val pass2Dep = if (baseDep > 0) baseDep else (if (bullet) 11 else 12)
                 val yourTurn = if (oppTurn == 'w') 'b' else 'w'
                 val seen = LinkedHashSet<String>()
                 val queue = mutableListOf<String>()
@@ -67,62 +83,63 @@ class TurboPonder(
                 if (hint != null && hint.oppFen == oppFen) {
                     seen.add(hint.nextMyFen)
                     queue.add(hint.nextMyFen)
-                    val variants = engine.requestSearch(hint.nextMyFen, AppConstants.PONDER_SLICE_MS, mpv, true, dep)
+                    val variants = engine.requestSearch(hint.nextMyFen, sliceMs, mpv, true, pass1Dep)
                     if (runId.get() != myRunId || !isActive) return@launch
                     if (!variants.isNullOrEmpty()) {
-                        cache["${hint.nextMyFen}_$targetElo"] =
-                            EloEngine.buildMoveResultFromVariants(variants, hint.nextMyFen, yourTurn, targetElo, bullet)
+                        cache["${hint.nextMyFen}_$targetElo"] = RawPonderEntry(variants, yourTurn, false)
                     }
+                    delay(yieldMs)
                 }
 
-                // 2. Discover opponent's top 6 replies in one 100ms slice
-                val oppVariants = engine.requestSearch(oppFen, AppConstants.PONDER_SLICE_MS, 6, true, 0)
+                // 2. Discover opponent's top 3 (Bullet) / 4 (Standard) replies
+                val oppMultiPv = if (bullet) 3 else 4
+                val oppVariants = engine.requestSearch(oppFen, sliceMs, oppMultiPv, true, if (bullet) 8 else 9)
                 if (runId.get() != myRunId || !isActive) return@launch
                 oppVariants?.forEach { v ->
-                    if (queue.size < AppConstants.TURBO_CACHE_MAX) {
+                    if (queue.size < maxQueue) {
                         val nf = ChessRules.applyUciToFen(oppFen, v.move)
                         if (nf != null && seen.add(nf)) queue.add(nf)
                     }
                 }
 
-                // 3. Append remaining legal moves (checks/captures/promotions first)
-                if (queue.size < AppConstants.TURBO_CACHE_MAX) {
+                // 3. Top forcing replies (checks/captures/promotions first) up to tight cap
+                if (queue.size < maxQueue) {
                     val legal = ChessRules.generateLegalMoves(oppFen).sortedByDescending { m ->
                         (if (m.isCheck) 3 else 0) + (if (m.captured != '.') 2 else 0) + (if (m.promotion != '.') 2 else 0)
                     }
                     for (m in legal) {
-                        if (queue.size >= AppConstants.TURBO_CACHE_MAX) break
+                        if (queue.size >= maxQueue) break
                         val nf = ChessRules.applyUciToFen(oppFen, m.uci)
                         if (nf != null && seen.add(nf)) queue.add(nf)
                     }
                 }
 
-                // 4. Pass 1: 100ms slice per reply
+                // 4. Pass 1: fast slices with yield so UI/capture stays silky smooth
                 for (nextFen in queue) {
                     if (runId.get() != myRunId || !isActive || !prefs.useTurbo) return@launch
                     val key = "${nextFen}_$targetElo"
-                    if (cache.containsKey(key)) continue
-                    val variants = engine.requestSearch(nextFen, AppConstants.PONDER_SLICE_MS, mpv, true, dep)
+                    if (cache.containsKey(key) || AppConstants.OPENING_BOOK.containsKey(nextFen)) continue
+                    val variants = engine.requestSearch(nextFen, sliceMs, mpv, true, pass1Dep)
                     if (runId.get() != myRunId || !isActive || !prefs.useTurbo) return@launch
                     if (!variants.isNullOrEmpty()) {
-                        cache[key] = EloEngine.buildMoveResultFromVariants(variants, nextFen, yourTurn, targetElo, bullet)
+                        cache[key] = RawPonderEntry(variants, yourTurn, false)
                     }
+                    delay(yieldMs)
                 }
 
-                // 5. Pass 2: deepen top 6 replies with 200ms slices
-                val deepenLimit = minOf(6, queue.size)
+                // 5. Pass 2: deepen top 3 (Bullet) / 4 (Standard) replies
+                val deepenLimit = minOf(if (bullet) 3 else 4, queue.size)
                 for (i in 0 until deepenLimit) {
                     if (runId.get() != myRunId || !isActive || !prefs.useTurbo) return@launch
                     val nextFen = queue[i]
                     val key = "${nextFen}_$targetElo"
                     if (cache[key]?.deepened == true) continue
-                    val variants = engine.requestSearch(nextFen, 200L, mpv, true, dep)
+                    val variants = engine.requestSearch(nextFen, deepenMs, mpv, true, pass2Dep)
                     if (runId.get() != myRunId || !isActive || !prefs.useTurbo) return@launch
                     if (!variants.isNullOrEmpty()) {
-                        val res = EloEngine.buildMoveResultFromVariants(variants, nextFen, yourTurn, targetElo, bullet)
-                        res.deepened = true
-                        cache[key] = res
+                        cache[key] = RawPonderEntry(variants, yourTurn, true)
                     }
+                    delay(yieldMs)
                 }
             } finally {
                 if (runId.get() == myRunId) isActive = false

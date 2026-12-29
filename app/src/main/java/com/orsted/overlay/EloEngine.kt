@@ -44,17 +44,22 @@ object EloEngine {
 
     fun getDesiredMultiPV(targetElo: Int, useBulletMode: Boolean): Int {
         if (targetElo >= 2600) return 1
-        if (targetElo >= 1600) return if (useBulletMode) 2 else 3
-        return if (useBulletMode) 4 else 5
+        if (useBulletMode) {
+            if (targetElo >= 2200) return 1
+            if (targetElo >= 1500) return 2
+            return 3
+        }
+        if (targetElo >= 1600) return 3
+        return 5
     }
 
     fun getSearchMovetime(targetElo: Int, useBulletMode: Boolean): Long {
-        if (useBulletMode) return if (targetElo >= 1600) 85L else 100L
-        return if (targetElo >= 1600) 220L else 200L
+        if (useBulletMode) return if (targetElo >= 1600) 55L else 65L
+        return if (targetElo >= 1600) 190L else 175L
     }
 
-    fun getSearchDepth(targetElo: Int): Int = when {
-        targetElo >= 1400 -> 0
+    fun getSearchDepth(targetElo: Int, useBulletMode: Boolean = false): Int = when {
+        targetElo >= 1400 -> if (useBulletMode) (if (targetElo >= 2200) 12 else 11) else 0
         targetElo >= 1300 -> 7
         targetElo >= 1200 -> 6
         targetElo >= 1100 -> 5

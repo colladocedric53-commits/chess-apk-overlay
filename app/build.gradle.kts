@@ -11,8 +11,8 @@ android {
         applicationId = "com.orsted.overlay"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.38"
+        versionCode = 2
+        versionName = "2.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -42,4 +42,5 @@ android {
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    testImplementation("junit:junit:4.13.2")
 }
